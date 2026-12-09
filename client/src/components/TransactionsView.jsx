@@ -1,11 +1,30 @@
 import { useContext, useEffect, useState } from 'react';
 import { AppContext } from '../App.jsx';
 import { api } from '../api.js';
-import { formatAmount, formatDate, formatMonth } from '../format.js';
+import { formatAmount, formatDate, formatMonth, addMonths } from '../format.js';
 import TransactionModal from './modals/TransactionModal.jsx';
 import ImportModal from './modals/ImportModal.jsx';
 import TransferModal from './modals/TransferModal.jsx';
 import AdjustmentModal from './modals/AdjustmentModal.jsx';
+
+const PERIODS = [
+  ['month',  'Maand'],
+  ['year',   'Dit jaar'],
+  ['3',      'Laatste 3 mnd'],
+  ['6',      'Laatste 6 mnd'],
+  ['12',     'Laatste 12 mnd'],
+  ['all',    'Alles'],
+  ['custom', 'Aangepast'],
+];
+
+// Turns a picker choice into the txPeriod shape; relative ranges end at the month in the header.
+export function periodFor(preset, month) {
+  if (preset === 'month')  return null;
+  if (preset === 'all')    return { preset, all: true };
+  if (preset === 'year')   return { preset, from: `${month.slice(0, 4)}-01`, to: month };
+  if (preset === 'custom') return { preset, from: addMonths(month, -2), to: month };
+  return { preset, from: addMonths(month, -(Number(preset) - 1)), to: month };
+}
 
 export default function TransactionsView() {
   const { profileId, month, categoryFilter, setCategoryFilter, txPeriod, setTxPeriod } = useContext(AppContext);
@@ -50,6 +69,8 @@ export default function TransactionsView() {
   if (loading) return <div className="empty-state">Laden…</div>;
 
   const selectedAccount = filterAccountId ? accounts.find(a => String(a.id) === filterAccountId) : null;
+  // A period set from Overzicht carries no preset; show it as a custom range.
+  const periodKey = !txPeriod ? 'month' : (txPeriod.preset ?? 'custom');
 
   return (
     <div>
@@ -75,6 +96,26 @@ export default function TransactionsView() {
           <option value="none">Niet gecategoriseerd</option>
           {categories.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
         </select>
+        <select
+          value={periodKey}
+          onChange={e => setTxPeriod(periodFor(e.target.value, month))}
+          disabled={!!selectedAccount}
+          title={selectedAccount ? 'Bij een gekozen rekening zie je alle maanden' : undefined}
+          style={{ fontSize: 13 }}
+        >
+          {PERIODS.map(([key, label]) => (
+            <option key={key} value={key}>{key === 'month' ? formatMonth(month) : label}</option>
+          ))}
+        </select>
+        {periodKey === 'custom' && !selectedAccount && (
+          <>
+            <input type="month" className="ov-month-input" value={txPeriod.from} max={txPeriod.to}
+                   onChange={e => e.target.value && setTxPeriod({ ...txPeriod, preset: 'custom', from: e.target.value })} />
+            <span style={{ color: 'var(--text-muted)' }}>t/m</span>
+            <input type="month" className="ov-month-input" value={txPeriod.to} min={txPeriod.from}
+                   onChange={e => e.target.value && setTxPeriod({ ...txPeriod, preset: 'custom', to: e.target.value })} />
+          </>
+        )}
         <span className="spacer" />
         <span style={{ color: 'var(--text-muted)', fontSize: 12 }}>
           {transactions.length} transactie{transactions.length !== 1 ? 's' : ''}
@@ -84,7 +125,7 @@ export default function TransactionsView() {
 
       {txPeriod && !selectedAccount && (
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '6px 4px', marginBottom: 8, fontSize: 13, color: 'var(--text-muted)' }}>
-          <span>Periode: {formatMonth(txPeriod.from)} – {formatMonth(txPeriod.to)}</span>
+          <span>Periode: {txPeriod.all ? 'alle maanden' : `${formatMonth(txPeriod.from)} – ${formatMonth(txPeriod.to)}`}</span>
           <button className="icon-btn" title="Terug naar maandweergave" onClick={() => setTxPeriod(null)}>✕</button>
         </div>
       )}

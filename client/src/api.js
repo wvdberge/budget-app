@@ -53,6 +53,7 @@ export const api = {
     list:   (profileId, month, accountId, categoryId, period) => {
       let url = `/api/transactions?profileId=${profileId}`;
       if (accountId) url += `&accountId=${accountId}`;
+      else if (period?.all) url += '&all=1';
       else if (period) url += `&from=${period.from}&to=${period.to}`;
       else if (month) url += `&month=${month}`;
       if (categoryId) url += `&categoryId=${categoryId}`;
