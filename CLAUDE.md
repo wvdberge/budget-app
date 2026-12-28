@@ -48,6 +48,6 @@ Two-process app: an Express server (`server/`) serving a REST API and the React 
 - Transfers are two linked `transactions` rows (`is_transfer=1`, `transfer_peer_id` pointing to each other). Deleting either leg deletes both. Transfers are excluded from budget spending calculations.
 - Recurring transactions carry an `is_recurring` flag and a `recurring_anchor_id` pointing back to the original; "apply recurring" uses the anchor to stay idempotent.
 
-**CSV import** (`routes/import.js`, `modals/ImportModal.jsx`) supports ABN AMRO and ASN Bank formats. Parsing happens server-side; the client receives parsed rows for review before saving.
+**CSV import** (`routes/import.js`, `modals/ImportModal.jsx`) supports ABN AMRO, ASN Bank and Trade Republic formats. Parsing happens server-side; the client receives parsed rows for review before saving.
 
 **Database location:** `/data/budget.db` in production (set via `DB_PATH` env var), `../data/budget.db` relative to `server/` in development.

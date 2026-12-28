@@ -7,7 +7,7 @@ A personal budgeting app for private home use. Runs on your Synology NAS, access
 - Two-level categories: groups → subcategories with monthly targets
 - Income categories tracked separately (expected vs received, no rollover), shown at the top of the budget view
 - YNAB-style rollover for expense categories: unspent amounts carry forward each month
-- Transactions with manual entry and CSV import (ABN AMRO `.txt`/`.tab`, ASN Bank `.csv`)
+- Transactions with manual entry and CSV import (ABN AMRO `.txt`/`.tab`, ASN Bank `.csv`, Trade Republic `.csv`)
 - Budget-neutral transfers between accounts (both legs created atomically, excluded from budget)
 - Transfers can also be assigned directly during CSV import; if you later import the other side of the statement, the matching leg is detected and pre-deselected to avoid duplicates
 - Recurring transactions with configurable frequency: weekly, monthly, quarterly, or yearly
@@ -198,3 +198,15 @@ Tip: set up rules in **Beheer → Categorieregels** so recurring items (a monthl
 **How to import into the budget app:**
 
 Same steps as ABN AMRO above — select **ASN Bank** as the bank in step 3.
+
+---
+
+## CSV import — Trade Republic
+
+Use the CSV transaction export (`Transaction export.csv`), not the PDF account statement. Same steps as ABN AMRO above; select **Trade Republic** as the bank in step 3.
+
+- Fees and taxes sit in their own columns in the export and become separate rows (*Kosten*, *Belasting*).
+- Saveback shows up as a credit plus a fund purchase of the same size. Together they move no cash, so both rows are marked *(saveback, geen cash)* and start unticked. This needs both rows in one file: do not start or end an export between the credit (first of the month) and the purchase a day or so later.
+- A row equal to a saved payment one day before or after the file's period is marked *(mogelijk dubbel)* and stays ticked; check it by hand. This applies to all banks.
+- Rows without an amount, such as shares delivered after an IPO, are left out.
+- Fund purchases from the savings plan and round-ups all start with `Savings plan execution`, so one rule on that keyword can assign them.

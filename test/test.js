@@ -168,6 +168,61 @@ async function run() {
   r = await req('GET', `/api/transactions?profileId=${profileId}&from=2026-01&to=2026-02&categoryId=none`);
   assert('Transactions filter on uncategorized', Array.isArray(r.data) && r.data.length === 1 && r.data[0].category_id === null, r.data);
 
+  // ── Import: Trade Republic ────────────────────────────────────────────────
+  console.log('\nImport: Trade Republic');
+
+  r = await req('POST', '/api/accounts', { profileId, name: 'TR test' });
+  const trAccountId = r.data.id;
+  const trHeader = 'datetime,date,account_type,category,type,asset_class,name,symbol,shares,price,amount,fee,tax,currency,original_amount,original_currency,fx_rate,description,transaction_id,counterparty_name,counterparty_iban,payment_reference,mcc_code'.split(',');
+  const trCsv = rows => [trHeader, ...rows.map(o => trHeader.map(h => o[h] ?? ''))]
+    .map(cols => cols.map(c => `"${c.replace(/"/g, '""')}"`).join(',')).join('\n');
+  const parseTR = async rows => {
+    const form = new FormData();
+    form.append('bank', 'traderepublic');
+    form.append('file', new Blob([trCsv(rows)]), 'tr.csv');
+    form.append('profileId', profileId);
+    form.append('accountId', trAccountId);
+    const res = await fetch(`${BASE}/api/import/parse`, { method: 'POST', body: form });
+    return { status: res.status, data: await res.json() };
+  };
+  const toll = date => ({ date, category: 'CASH', type: 'CARD_TRANSACTION', name: 'Tol "Noord", brug', amount: '-2.000000' });
+  const trRows = [
+    { date: '2026-02-01', category: 'CASH', type: 'BENEFITS_SAVEBACK', name: 'Fonds', symbol: 'X1', amount: '15.000000' },
+    { date: '2026-02-02', category: 'TRADING', type: 'BUY', name: 'Fonds', symbol: 'X1', amount: '-15.00', description: 'Savings plan execution X1' },
+    { date: '2026-02-02', category: 'TRADING', type: 'BUY', name: 'Fonds', symbol: 'X1', amount: '-50.00', description: 'Savings plan execution X1' },
+    { date: '2026-02-03', category: 'CASH', type: 'IPO_SUBSCRIPTION', name: 'Aandeel', amount: '-100.000000', fee: '-1.00' },
+    { date: '2026-02-04', category: 'TRADING', type: 'BUY', name: 'Aandeel', shares: '3', amount: '' },
+    { date: '2026-02-05', category: 'CASH', type: 'CARD_TRANSACTION_INTERNATIONAL', name: 'WINKEL', amount: '-110.320000', original_amount: '-120.87', original_currency: 'USD' },
+    toll('2026-02-07'), toll('2026-02-08'),
+  ];
+
+  r = await parseTR(trRows);
+  const tr = r.data.transactions ?? [];
+  assert('TR parse: fee gets its own row, row without amount is dropped', r.status === 200 && tr.length === 8 && tr.some(t => t.amount === -1 && t.description.startsWith('Kosten')), r.data);
+  assert('TR parse: quoted commas and quotes survive', tr.some(t => t.description === 'Tol "Noord", brug'), tr);
+  assert('TR parse: foreign amount in description', tr.some(t => t.amount === -110.32 && t.description === 'WINKEL — 120,87 USD'), tr);
+  assert('TR parse: only the saveback credit and its buy are paired', tr.filter(t => t.savebackPair).map(t => t.amount).join() === '15,-15', tr);
+
+  await req('POST', '/api/import/save', { profileId, accountId: trAccountId, transactions: [
+    { date: '2026-02-07', amount: -2, description: 'Tol' },
+    { date: '2026-02-01', amount: 15, description: 'Saveback' },
+  ] });
+  r = await parseTR(trRows);
+  const tolls = r.data.transactions.filter(t => t.amount === -2);
+  assert('Duplicate check: one saved row flags one parsed row', !!tolls[0].existing && !tolls[1].existing, tolls);
+  r = await parseTR([toll('2026-02-08')]);
+  assert('Duplicate check: neighbour outside the file period is only a possible duplicate', r.data.transactions[0].existing?.possible === true && r.data.transactions[0].existing.date === '2026-02-07', r.data);
+  r = await parseTR([trRows[0]]);
+  assert('TR parse: saveback without its buy is labelled', r.data.transactions[0].savebackUnpaired === true && !r.data.transactions[0].savebackPair, r.data);
+  await req('POST', '/api/import/save', { profileId, accountId: trAccountId, transactions: [{ date: '2026-03-02', amount: -15, description: 'Winkel' }] });
+  r = await parseTR([
+    { ...trRows[0], date: '2026-03-01' }, { ...trRows[1], date: '2026-03-02' },
+    { ...toll('2026-03-02'), amount: '-15.00', name: 'Winkel' },
+  ]);
+  assert('Duplicate check: saveback buy does not claim a real payment', !r.data.transactions[1].existing && !!r.data.transactions[2].existing, r.data);
+  r = await parseTR(trRows);
+  assert('TR parse: buy stays selectable when only the saveback credit was saved', !r.data.transactions.find(t => t.amount === -15).savebackPair, r.data);
+
   // ── Error cases ───────────────────────────────────────────────────────────
   console.log('\nError cases');
 

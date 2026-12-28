@@ -136,34 +136,152 @@ function parseASNBankLegacy(lines) {
   return transactions;
 }
 
+// Splits a comma-separated file with double-quoted fields into rows of columns.
+// Commas and line breaks inside "…" are kept; "" is an escaped quote.
+function parseQuotedCsv(text) {
+  const rows = [];
+  let row = [], cur = '', inQuote = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (inQuote) {
+      if (ch !== '"') cur += ch;
+      else if (text[i + 1] === '"') { cur += '"'; i++; }
+      else inQuote = false;
+    }
+    else if (ch === '"') inQuote = true;
+    else if (ch === ',') { row.push(cur); cur = ''; }
+    else if (ch === '\n') { row.push(cur); rows.push(row); row = []; cur = ''; }
+    else if (ch !== '\r') cur += ch;
+  }
+  if (cur || row.length) { row.push(cur); rows.push(row); }
+  return rows;
+}
+
+function describeTradeRepublic(r) {
+  const join = (...parts) => parts.filter(Boolean).join(' — ');
+  if (r.type.startsWith('CARD_')) {
+    const foreign = r.original_amount && r.original_currency
+      ? `${Math.abs(parseFloat(r.original_amount)).toFixed(2).replace('.', ',')} ${r.original_currency}`
+      : '';
+    return join(r.name || r.description, foreign);
+  }
+  if (r.type.startsWith('TRANSFER_')) {
+    return join(r.counterparty_name || r.name, r.counterparty_iban, r.payment_reference);
+  }
+  if (r.type === 'INTEREST_PAYMENT') return 'Rente (interest payment)';
+  if (r.type === 'BENEFITS_SAVEBACK') return join('Saveback', r.name);
+  if (r.category === 'TRADING') {
+    return join(r.description.startsWith('Savings plan execution') ? 'Savings plan execution' : r.type, r.name);
+  }
+  return join(r.name, r.description);
+}
+
+function parseTradeRepublic(text) {
+  // Trade Republic "Transaction export": comma-separated, header row, double-quoted
+  // fields, dates YYYY-MM-DD, amounts with a decimal point. Columns are looked up by
+  // name. `amount` excludes `fee` and `tax`, so those become rows of their own.
+  // Rows without an amount (shares delivered after an IPO) move no cash and are dropped.
+  const [header, ...rows] = parseQuotedCsv(text.replace(/^\uFEFF/, ''));
+  if (!['date', 'category', 'type', 'amount'].every(c => header?.includes(c))) return [];
+
+  const transactions = [];
+  const savebacks = [];
+  const buys = [];
+
+  for (const cols of rows) {
+    const r = Object.fromEntries(header.map((name, i) => [name, (cols[i] ?? '').trim()]));
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(r.date)) continue;
+
+    const description = describeTradeRepublic(r).slice(0, 200) || 'Import Trade Republic';
+    const parts = [[r.amount, description], [r.fee, `Kosten — ${description}`], [r.tax, `Belasting — ${description}`]];
+    parts.forEach(([raw, desc], i) => {
+      const amount = Math.round(parseFloat(raw) * 100) / 100;
+      if (!amount) return; // empty or zero
+      const t = { date: r.date, amount, description: desc.slice(0, 200) };
+      transactions.push(t);
+      if (i > 0) return;
+      if (r.type === 'BENEFITS_SAVEBACK') savebacks.push({ t, symbol: r.symbol });
+      if (r.type === 'BUY') buys.push({ t, symbol: r.symbol });
+    });
+  }
+
+  // Saveback arrives as a credit and is invested by a buy of the same size within days.
+  // Together they move no cash, so mark both; the UI leaves them unticked.
+  savebacks.forEach(({ t, symbol }, i) => {
+    const buy = buys.find(b => {
+      const days = (Date.parse(b.t.date) - Date.parse(t.date)) / 86400000;
+      return !b.t.savebackPair && b.symbol === symbol && b.t.amount === -t.amount && days >= 0 && days <= 7;
+    });
+    if (buy) t.savebackPair = buy.t.savebackPair = i + 1;
+    else t.savebackUnpaired = true;
+  });
+
+  return transactions;
+}
+
+const PARSERS = { abnamro: parseABNAMRO, asn: parseASNBank, traderepublic: parseTradeRepublic };
+
+// Flag parsed rows that are already on the account: same amount, at most one day apart.
+// Each saved row accounts for one parsed row, so two equal payments on consecutive days
+// are not both flagged when only one was saved. Same-day matches go first, and saveback
+// rows go last so they cannot claim the match of a real payment.
+// A next-day match with a saved row outside the file's own period is only `possible`:
+// it may be an equal payment from the previous export, so the UI keeps it ticked.
+function flagExisting(transactions, profileId, accountId) {
+  const candidates = db.prepare(`
+    SELECT id, is_transfer, date, description FROM transactions
+    WHERE profile_id = ?
+      AND account_id = ?
+      AND amount     = ?
+      AND date BETWEEN date(?, ?) AND date(?, ?)
+    ORDER BY date, id
+  `);
+  const used = new Set();
+  const dates = transactions.map(t => t.date).sort();
+  const first = dates[0], last = dates[dates.length - 1];
+  const ordered = [...transactions.filter(t => !t.savebackPair), ...transactions.filter(t => t.savebackPair)];
+  for (const days of [0, 1]) {
+    for (const t of ordered) {
+      if (t.existing) continue;
+      const match = candidates
+        .all(profileId, accountId, t.amount, t.date, `-${days} day`, t.date, `+${days} day`)
+        .find(m => !used.has(m.id));
+      if (!match) continue;
+      used.add(match.id);
+      t.existing = {
+        id: match.id,
+        isTransferLeg: !!match.is_transfer,
+        date: match.date,
+        description: match.description,
+        possible: match.date < first || match.date > last,
+      };
+    }
+  }
+
+  // If only one half of a saveback pair was saved, the other half is needed to balance it.
+  for (const t of transactions) {
+    if (!t.savebackPair || t.existing) continue;
+    if (transactions.some(o => o.savebackPair === t.savebackPair && o.existing && !o.existing.possible)) delete t.savebackPair;
+  }
+}
+
 // ── Routes ───────────────────────────────────────────────────────────────────
 
 // POST /api/import/parse
 // Parse a CSV/TAB file and return transactions (preview, not yet saved).
 // When profileId+accountId are provided, flag rows that already exist on the
-// target account (exact amount, ±1 day) so the UI can pre-deselect duplicates.
+// target account (see flagExisting) so the UI can pre-deselect duplicates.
 router.post('/parse', upload.single('file'), (req, res) => {
   if (!req.file) return res.status(400).json({ error: 'file required' });
   const { bank, profileId, accountId } = req.body;
-  if (!['abnamro', 'asn'].includes(bank)) return res.status(400).json({ error: 'bank must be abnamro or asn' });
+  if (!Object.hasOwn(PARSERS, bank ?? '')) {
+    return res.status(400).json({ error: `bank must be one of: ${Object.keys(PARSERS).join(', ')}` });
+  }
 
   const text = req.file.buffer.toString('utf-8');
-  const transactions = bank === 'abnamro' ? parseABNAMRO(text) : parseASNBank(text);
+  const transactions = PARSERS[bank](text);
 
-  if (profileId && accountId) {
-    const findMatch = db.prepare(`
-      SELECT id, is_transfer FROM transactions
-      WHERE profile_id = ?
-        AND account_id = ?
-        AND amount     = ?
-        AND date BETWEEN date(?, '-1 day') AND date(?, '+1 day')
-      LIMIT 1
-    `);
-    for (const t of transactions) {
-      const match = findMatch.get(profileId, accountId, t.amount, t.date, t.date);
-      if (match) t.existing = { id: match.id, isTransferLeg: !!match.is_transfer };
-    }
-  }
+  if (profileId && accountId) flagExisting(transactions, profileId, accountId);
 
   res.json({ transactions, count: transactions.length });
 });

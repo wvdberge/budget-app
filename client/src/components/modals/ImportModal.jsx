@@ -36,7 +36,7 @@ export default function ImportModal({ profileId, accounts, categories, rules, on
       setParsed(result.transactions.map(t => ({
         ...t,
         assignment: ruleAssignment(rules, t.description),
-        _selected:  !t.existing, // pre-deselect duplicates
+        _selected:  (!t.existing || t.existing.possible) && !t.savebackPair, // pre-deselect duplicates and saveback (no cash)
       })));
       setStep('preview');
     } catch (e) {
@@ -73,7 +73,7 @@ export default function ImportModal({ profileId, accounts, categories, rules, on
   }
 
   const selectedCount  = parsed.filter(t => t._selected).length;
-  const existingCount  = parsed.filter(t => t.existing).length;
+  const existingCount  = parsed.filter(t => t.existing && !t.existing.possible).length;
   const otherAccounts  = accounts.filter(a => String(a.id) !== String(accountId));
 
   return (
@@ -88,6 +88,7 @@ export default function ImportModal({ profileId, accounts, categories, rules, on
               <select value={bank} onChange={e => setBank(e.target.value)}>
                 <option value="abnamro">ABN AMRO</option>
                 <option value="asn">ASN Bank</option>
+                <option value="traderepublic">Trade Republic</option>
               </select>
             </div>
             <div className="form-row">
@@ -146,7 +147,19 @@ export default function ImportModal({ profileId, accounts, categories, rules, on
                         {t.description}
                         {t.existing && (
                           <span style={{ marginLeft: 6, fontSize: 11, color: 'var(--text-faint)' }}>
-                            (al geïmporteerd)
+                            {t.existing.possible
+                              ? `(mogelijk dubbel: ${formatDate(t.existing.date)} ${t.existing.description ?? ''})`
+                              : '(al geïmporteerd)'}
+                          </span>
+                        )}
+                        {t.savebackUnpaired && !t.existing && (
+                          <span style={{ marginLeft: 6, fontSize: 11, color: 'var(--text-faint)' }}>
+                            (saveback, aankoop niet in dit bestand)
+                          </span>
+                        )}
+                        {t.savebackPair && !t.existing && (
+                          <span style={{ marginLeft: 6, fontSize: 11, color: 'var(--text-faint)' }}>
+                            (saveback, geen cash)
                           </span>
                         )}
                       </td>
